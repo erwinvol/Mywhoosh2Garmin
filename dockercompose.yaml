@@ -18,6 +18,7 @@ services:
       # Storage directories inside container
       - DATA_DIR=/data
       - GARMIN_TOKEN_DIR=/data/garmin_tokens
+      - MYWHOOSH_TOKEN_DIR=/data/mywhoosh_tokens
 
       # Sync Configuration (Set to 0 to disable periodic polling and rely exclusively on Home Assistant webhooks)
       - SYNC_INTERVAL_MINUTES=60

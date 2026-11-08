@@ -21,12 +21,16 @@ class Config:
     mywhoosh_password: str
 
     # Garmin Connect credentials & tokens
-    garmin_username: Optional[str]
-    garmin_password: Optional[str]
-    garmin_token_dir: Path
+    garmin_username: Optional[str] = None
+    garmin_password: Optional[str] = None
+    garmin_token_dir: Optional[Path] = None
 
     # Service sync parameters
-    data_dir: Path
+    data_dir: Optional[Path] = None
+    mywhoosh_token_dir: Optional[Path] = None
+    mywhoosh_device_id: Optional[str] = None
+
+    # Service sync parameters
     sync_interval_minutes: int = 60
     sync_batch_size: int = 10
     check_duplicates: bool = True
@@ -46,6 +50,14 @@ class Config:
     webhook_host: str = "0.0.0.0"
     webhook_port: int = 8080
     webhook_token: str = ""
+
+    def __post_init__(self) -> None:
+        if self.data_dir is None:
+            self.data_dir = Path("data")
+        if self.garmin_token_dir is None:
+            self.garmin_token_dir = self.data_dir / "garmin_tokens"
+        if self.mywhoosh_token_dir is None:
+            self.mywhoosh_token_dir = self.data_dir / "mywhoosh_tokens"
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -89,6 +101,21 @@ class Config:
             garmin_token_dir = data_dir / "garmin_tokens"
             garmin_token_dir.mkdir(parents=True, exist_ok=True)
 
+        # Resolve MyWhoosh token directory (defaults to inside data_dir)
+        mywhoosh_token_dir_env = os.getenv("MYWHOOSH_TOKEN_DIR", "").strip()
+        if mywhoosh_token_dir_env:
+            mywhoosh_token_dir = Path(os.path.expanduser(mywhoosh_token_dir_env))
+        else:
+            mywhoosh_token_dir = data_dir / "mywhoosh_tokens"
+
+        try:
+            mywhoosh_token_dir.mkdir(parents=True, exist_ok=True)
+        except (PermissionError, OSError):
+            mywhoosh_token_dir = data_dir / "mywhoosh_tokens"
+            mywhoosh_token_dir.mkdir(parents=True, exist_ok=True)
+
+        mywhoosh_device_id = os.getenv("MYWHOOSH_DEVICE_ID", "").strip() or None
+
         # Automatically copy existing host tokens from ~/.garminconnect if token dir is empty
         try:
             user_tokens_dir = Path(os.path.expanduser("~/.garminconnect"))
@@ -120,6 +147,8 @@ class Config:
         return cls(
             mywhoosh_email=mywhoosh_email,
             mywhoosh_password=mywhoosh_password,
+            mywhoosh_token_dir=mywhoosh_token_dir,
+            mywhoosh_device_id=mywhoosh_device_id,
             garmin_username=garmin_username,
             garmin_password=garmin_password,
             garmin_token_dir=garmin_token_dir,

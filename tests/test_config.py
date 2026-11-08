@@ -40,10 +40,26 @@ class TestConfig(unittest.TestCase):
             cfg = Config.from_env()
             self.assertEqual(cfg.sync_interval_minutes, 60)
             self.assertEqual(cfg.garmin_token_dir, cfg.data_dir / "garmin_tokens")
+            self.assertEqual(cfg.mywhoosh_token_dir, cfg.data_dir / "mywhoosh_tokens")
+            self.assertIsNone(cfg.mywhoosh_device_id)
             self.assertTrue(cfg.webhook_enabled)
             self.assertEqual(cfg.webhook_host, "0.0.0.0")
             self.assertEqual(cfg.webhook_port, 8080)
             self.assertEqual(cfg.webhook_token, "")
+
+    def test_mywhoosh_custom_tokens_and_device(self):
+        from pathlib import Path
+        env_vars = {
+            "MYWHOOSH_EMAIL": "test@example.com",
+            "MYWHOOSH_PASSWORD": "secretpassword",
+            "MYWHOOSH_TOKEN_DIR": "/custom/mywhoosh_tokens",
+            "MYWHOOSH_DEVICE_ID": "custom-uuid-1234",
+        }
+        with patch.dict(os.environ, env_vars, clear=True):
+            with patch("pathlib.Path.mkdir"):
+                cfg = Config.from_env()
+                self.assertEqual(cfg.mywhoosh_token_dir, Path("/custom/mywhoosh_tokens"))
+                self.assertEqual(cfg.mywhoosh_device_id, "custom-uuid-1234")
 
     def test_webhook_config_custom(self):
         env_vars = {

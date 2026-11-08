@@ -1,6 +1,6 @@
 FROM python:3.11-slim
 
-ARG VERSION=1.0.0
+ARG VERSION=1.1.0
 ARG REVISION=unknown
 ARG CREATED=""
 
@@ -17,6 +17,7 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     DATA_DIR=/data \
     GARMIN_TOKEN_DIR=/data/garmin_tokens \
+    MYWHOOSH_TOKEN_DIR=/data/mywhoosh_tokens \
     SYNC_INTERVAL_MINUTES=60
 
 WORKDIR /app
@@ -26,7 +27,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Create data directory
-RUN mkdir -p /data/garmin_tokens
+RUN mkdir -p /data/garmin_tokens /data/mywhoosh_tokens
 
 # Copy application source
 COPY src/ /app/src/

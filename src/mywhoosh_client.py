@@ -1,9 +1,12 @@
 """Client for communicating with MyWhoosh services."""
 
+import json
 import logging
 import os
 import tempfile
+import time
 import uuid
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 try:
     import requests
@@ -24,17 +27,102 @@ class MyWhooshClient:
     ACTIVITIES_URL = "https://service14.mywhoosh.com/v2/rider/profile/activities"
     DOWNLOAD_URL = "https://service14.mywhoosh.com/v2/rider/profile/download-activity-file"
 
-    def __init__(self, email: str, password: str, device_id: Optional[str] = None):
+    def __init__(
+        self,
+        email: str,
+        password: str,
+        token_dir: Optional[Path] = None,
+        device_id: Optional[str] = None,
+    ):
         self.email = email
         self.password = password
-        self.device_id = device_id or str(uuid.uuid4())
+        self.token_dir = token_dir or Path("data/mywhoosh_tokens")
+        self.device_id = device_id or self._resolve_device_id()
         self.access_token: Optional[str] = None
         self.refresh_token: Optional[str] = None
         self.whoosh_id: Optional[str] = None
 
-    def login(self) -> bool:
-        """Authenticate with MyWhoosh and obtain access tokens."""
-        logger.info("Logging into MyWhoosh as %s...", self.email)
+        self._load_cached_tokens()
+
+    def _token_file_path(self) -> Path:
+        return self.token_dir / "mywhoosh_tokens.json"
+
+    def _device_id_file_path(self) -> Path:
+        return self.token_dir / "mywhoosh_device_id.txt"
+
+    def _resolve_device_id(self) -> str:
+        """Resolve a persistent, deterministic device ID."""
+        try:
+            dev_file = self._device_id_file_path()
+            if dev_file.exists():
+                saved_id = dev_file.read_text(encoding="utf-8").strip()
+                if saved_id:
+                    return saved_id
+        except Exception as e:
+            logger.debug("Could not read device ID file: %s", e)
+
+        # Generate a deterministic UUIDv5 based on email to stay stable across rebuilds
+        ns = uuid.UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
+        stable_id = str(uuid.uuid5(ns, f"mywhoosh2garmin:{self.email.lower().strip()}"))
+
+        try:
+            self.token_dir.mkdir(parents=True, exist_ok=True)
+            self._device_id_file_path().write_text(stable_id, encoding="utf-8")
+        except Exception as e:
+            logger.debug("Could not save device ID file: %s", e)
+
+        return stable_id
+
+    def _load_cached_tokens(self) -> bool:
+        """Load session tokens from disk if available."""
+        token_file = self._token_file_path()
+        if not token_file.exists():
+            return False
+
+        try:
+            with open(token_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+
+            if data.get("email") and data.get("email").lower().strip() != self.email.lower().strip():
+                logger.debug("Cached token email does not match configured email. Ignoring cache.")
+                return False
+
+            self.access_token = data.get("access_token")
+            self.refresh_token = data.get("refresh_token")
+            self.whoosh_id = data.get("whoosh_id")
+            if data.get("device_id") and not getattr(self, "_explicit_device_id", False):
+                self.device_id = data.get("device_id")
+
+            if self.access_token and self.whoosh_id:
+                logger.info("Loaded cached MyWhoosh session tokens (WhooshId: %s)", self.whoosh_id)
+                return True
+        except Exception as exc:
+            logger.warning("Error reading cached MyWhoosh tokens: %s", exc)
+
+        return False
+
+    def _save_cached_tokens(self) -> None:
+        """Save active session tokens to disk."""
+        try:
+            self.token_dir.mkdir(parents=True, exist_ok=True)
+            token_file = self._token_file_path()
+            payload = {
+                "email": self.email,
+                "access_token": self.access_token,
+                "refresh_token": self.refresh_token,
+                "whoosh_id": self.whoosh_id,
+                "device_id": self.device_id,
+                "updated_at": time.time(),
+            }
+            with open(token_file, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2)
+            logger.debug("Saved MyWhoosh tokens to %s", token_file)
+        except Exception as exc:
+            logger.warning("Failed saving MyWhoosh tokens to disk: %s", exc)
+
+    def login(self, max_retries: int = 3, retry_delay: float = 10.0) -> bool:
+        """Authenticate with MyWhoosh with retry handling for concurrent session conflicts."""
+        logger.info("Logging into MyWhoosh as %s (DeviceId: %s)...", self.email, self.device_id)
         payload = {
             "Username": self.email,
             "Password": self.password,
@@ -45,26 +133,45 @@ class MyWhooshClient:
             "Authorization": "",
         }
 
-        try:
-            response = requests.post(self.LOGIN_URL, json=payload, timeout=30)
-            response.raise_for_status()
-            data = response.json()
+        last_error = None
+        for attempt in range(1, max_retries + 1):
+            try:
+                response = requests.post(self.LOGIN_URL, json=payload, timeout=30)
+                response.raise_for_status()
+                data = response.json()
 
-            if not data.get("Success"):
-                msg = data.get("Message", "Unknown login failure")
-                logger.error("MyWhoosh login failed: %s", msg)
-                raise RuntimeError(f"MyWhoosh authentication failed: {msg}")
+                if not data.get("Success"):
+                    msg = data.get("Message", "Unknown login failure")
+                    # Check for session conflict: "You are already logged in from another device."
+                    if "already logged in" in msg.lower() and attempt < max_retries:
+                        logger.warning(
+                            "MyWhoosh session conflict ('%s') on attempt %d/%d. Waiting %.1fs for server session timeout...",
+                            msg,
+                            attempt,
+                            max_retries,
+                            retry_delay * attempt,
+                        )
+                        time.sleep(retry_delay * attempt)
+                        continue
 
-            self.access_token = data.get("AccessToken")
-            self.refresh_token = data.get("RefreshToken")
-            self.whoosh_id = data.get("WhooshId")
+                    logger.error("MyWhoosh login failed: %s", msg)
+                    raise RuntimeError(f"MyWhoosh authentication failed: {msg}")
 
-            logger.info("Successfully authenticated with MyWhoosh (WhooshId: %s)", self.whoosh_id)
-            return True
+                self.access_token = data.get("AccessToken")
+                self.refresh_token = data.get("RefreshToken")
+                self.whoosh_id = data.get("WhooshId")
+                self._save_cached_tokens()
 
-        except RequestException as exc:
-            logger.exception("Network error during MyWhoosh authentication: %s", exc)
-            raise RuntimeError(f"Network error during MyWhoosh login: {exc}") from exc
+                logger.info("Successfully authenticated with MyWhoosh (WhooshId: %s)", self.whoosh_id)
+                return True
+
+            except RequestException as exc:
+                last_error = exc
+                logger.warning("Network error during MyWhoosh authentication (attempt %d/%d): %s", attempt, max_retries, exc)
+                if attempt < max_retries:
+                    time.sleep(retry_delay)
+
+        raise RuntimeError(f"Network error during MyWhoosh login: {last_error}")
 
     def ensure_authenticated(self) -> None:
         """Ensure an active access token is present."""

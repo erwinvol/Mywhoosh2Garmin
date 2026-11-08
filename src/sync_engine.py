@@ -27,6 +27,8 @@ class SyncEngine:
         self.mywhoosh = mywhoosh or MyWhooshClient(
             email=config.mywhoosh_email,
             password=config.mywhoosh_password,
+            token_dir=config.mywhoosh_token_dir,
+            device_id=config.mywhoosh_device_id,
         )
         self.garmin = garmin or GarminClient(
             username=config.garmin_username,
