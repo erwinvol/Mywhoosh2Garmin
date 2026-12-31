@@ -1,8 +1,12 @@
 """Unit tests for garmin_client date parsing and formatting."""
 
+import tempfile
 import unittest
 from datetime import datetime, timezone
-from src.garmin_client import parse_activity_datetime, format_local_datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+from src.garmin_client import GarminClient, parse_activity_datetime, format_local_datetime
 
 
 class TestGarminClientDates(unittest.TestCase):
@@ -38,6 +42,81 @@ class TestGarminClientDates(unittest.TestCase):
         self.assertEqual(format_local_datetime(None), "")
         self.assertEqual(format_local_datetime(""), "")
         self.assertEqual(format_local_datetime("not-a-date"), "not-a-date")
+
+
+class TestGarminClientAuth(unittest.TestCase):
+    """Test GarminClient token persistence for native and legacy clients."""
+
+    def test_authenticate_dumps_tokens_native_client(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            token_dir = Path(tmp_dir)
+            expected_file = str(token_dir / "garmin_tokens.json")
+            cached_mock = SimpleNamespace(
+                login=MagicMock(side_effect=FileNotFoundError("no cached tokens")),
+            )
+            cred_mock = SimpleNamespace(
+                login=MagicMock(),
+                client=SimpleNamespace(dump=MagicMock()),
+            )
+            garmin = GarminClient(
+                username="test@example.com",
+                password="password",
+                token_dir=token_dir,
+            )
+            with patch("garminconnect.Garmin", side_effect=[cached_mock, cred_mock]):
+                self.assertTrue(garmin.authenticate())
+
+            cred_mock.login.assert_called_once_with()
+            cred_mock.client.dump.assert_called_once_with(expected_file)
+
+    def test_authenticate_dumps_tokens_legacy_garth(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            token_dir = Path(tmp_dir)
+            cached_mock = SimpleNamespace(
+                login=MagicMock(side_effect=FileNotFoundError("no cached tokens")),
+            )
+            cred_mock = SimpleNamespace(
+                login=MagicMock(),
+                garth=SimpleNamespace(dump=MagicMock()),
+            )
+            garmin = GarminClient(
+                username="test@example.com",
+                password="password",
+                token_dir=token_dir,
+            )
+            with patch("garminconnect.Garmin", side_effect=[cached_mock, cred_mock]):
+                self.assertTrue(garmin.authenticate())
+
+            cred_mock.login.assert_called_once_with()
+            cred_mock.garth.dump.assert_called_once_with(str(token_dir))
+
+    def test_authenticate_falls_back_on_legacy_cached_token(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            token_dir = Path(tmp_dir)
+            token_file = token_dir / "garmin_tokens.json"
+            token_file.write_text('{"oauth1_token": "legacy"}')
+
+            cached_mock = SimpleNamespace(
+                login=MagicMock(side_effect=Exception("incompatible legacy token format")),
+                client=SimpleNamespace(
+                    load=MagicMock(side_effect=Exception("invalid format")),
+                ),
+            )
+            cred_mock = SimpleNamespace(
+                login=MagicMock(),
+                client=SimpleNamespace(dump=MagicMock()),
+            )
+            garmin = GarminClient(
+                username="test@example.com",
+                password="password",
+                token_dir=token_dir,
+            )
+            with patch("garminconnect.Garmin", side_effect=[cached_mock, cred_mock]):
+                self.assertTrue(garmin.authenticate())
+
+            cached_mock.login.assert_called_once_with(str(token_dir))
+            cred_mock.login.assert_called_once_with()
+            cred_mock.client.dump.assert_called_once_with(str(token_file))
 
 
 if __name__ == "__main__":

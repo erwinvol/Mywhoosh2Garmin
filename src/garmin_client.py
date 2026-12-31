@@ -107,21 +107,23 @@ class GarminClient:
         logger.info("Authenticating with Garmin Connect...")
         self.token_dir.mkdir(parents=True, exist_ok=True)
         token_str = str(self.token_dir)
+        token_file = (
+            self.token_dir / "garmin_tokens.json"
+            if self.token_dir.is_dir()
+            else self.token_dir
+        )
 
         # Attempt 1: Try using cached tokens if present
         try:
             client = Garmin()
             # Explicitly load and refresh DI token if expiring soon
-            tokens_loaded = False
-            token_file = self.token_dir / "garmin_tokens.json" if self.token_dir.is_dir() else self.token_dir
-            if token_file.exists():
+            if token_file.exists() and hasattr(client, "client") and hasattr(client.client, "load"):
                 try:
-                    client.client.load(str(token_str))
-                    tokens_loaded = True
+                    client.client.load(str(token_file))
                     if client.client._token_expires_soon() and client.client.di_refresh_token:
                         logger.info("Garmin token expiring soon or expired, refreshing DI token...")
                         client.client._refresh_di_token()
-                        client.client.dump(token_str)
+                        client.client.dump(str(token_file))
                 except Exception as load_err:
                     logger.debug("Direct load/refresh of token file failed: %s", load_err)
 
@@ -147,12 +149,13 @@ class GarminClient:
             import time
             client = Garmin(self.username, self.password)
             client.login()
-            # In garminconnect >= 0.3.x, tokens are dumped via client.client.dump
-            try:
-                client.client.dump(token_str)
-            except AttributeError:
-                if hasattr(client, "garth"):
-                    client.garth.dump(token_str)
+
+            # Persist tokens (supports both modern native garminconnect and legacy garth)
+            if hasattr(client, "client") and hasattr(client.client, "dump"):
+                client.client.dump(str(token_file))
+            elif hasattr(client, "garth") and hasattr(client.garth, "dump"):
+                client.garth.dump(token_str)
+
             self._client = client
             self._authenticated = True
             logger.info("Garmin Connect authentication successful with credentials. Dumped tokens to %s", token_str)
